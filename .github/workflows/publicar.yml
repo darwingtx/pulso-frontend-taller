@@ -1,7 +1,8 @@
 # PLANTILLA (alcance 1) · Workflow de publicación con huecos.
 # Cópialo a .github/workflows/publicar.yml y reemplaza cada ___ (hay 6).
 #
-# Hace tres cosas: corre las pruebas, publica la página en GitHub Pages y la comprueba en vivo.
+# Hace cuatro cosas: corre las pruebas, publica en GitHub Pages, la comprueba en vivo y,
+# si la comprobación falla, vuelve a publicar la última versión que sí pasó.
 # Se dispara de dos formas:
 #   - al empujar una etiqueta:   git tag v1.0.0 && git push origin v1.0.0
 #   - a mano, para REVERTIR:     Actions → publicar → Run workflow → en «Use workflow from» elige la
@@ -86,3 +87,31 @@ jobs:
         # 5 y 6. Completa el comando: la URL publicada y la versión que esperas ver.
         #        Pista: la URL sale del job 'publicar' (needs.publicar.outputs.url).
         run: node scripts/comprobar-publicacion.mjs "${{ needs.publicar.outputs.url }}" --version "${{ env.VERSION }}"
+
+  revertir:
+    # Alcance 3: si la versión recién publicada no pasa la comprobación, vuelve sola
+    # a la última que sí pasó (buscándola en las ejecuciones anteriores de este workflow).
+    needs: [publicar, comprobar]
+    if: failure() && needs.publicar.result == 'success' && needs.comprobar.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Buscar la última versión verificada
+        id: buena
+        run: |
+          TAG=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow publicar.yml --status success --limit 30 \
+            --json headBranch \
+            | jq -r --arg actual "$VERSION" '[.[] | select(.headBranch != $actual) | select(.headBranch | test("^v[0-9]"))][0].headBranch // ""')
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [ -z "$TAG" ]; then
+            echo "No hay otra versión verificada a la que volver."
+          else
+            echo "Volviendo a $TAG"
+          fi
+
+      - name: Republicar la última versión verificada
+        if: steps.buena.outputs.tag != ''
+        run: gh workflow run publicar.yml --repo "$GITHUB_REPOSITORY" --ref "${{ steps.buena.outputs.tag }}"
